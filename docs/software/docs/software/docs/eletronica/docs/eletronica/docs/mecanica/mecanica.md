@@ -1,39 +1,35 @@
 # Mecânica
 
-## Chassi atual
-- Chassi 2WD de acrílico transparente que a equipe já possuía, com 2 motores DC amarelos com caixa de redução e rodas de borracha.
-- Tração: 2 motores nas rodas laterais. Direção: diferencial (diferença de velocidade entre os lados), sem servo.
-- Fixação provisória: ESP32 e L298N presos com fita 3M VHB; bateria envolta em fita isolante e presa com abraçadeiras de nylon; chave gangorra na parte traseira.
+## Carro
+Carro comercial com carroceria, adaptado para o projeto, com motor DC de tração no eixo traseiro e motor DC de direção na dianteira (com mola de retorno ao centro). As dimensões respeitam o limite do regulamento (300 mm x 200 mm).
 
-## Fotos (17/10/2026)
-![Vista superior](./foto_carrinho_vista_superior.jpg)
-![Vista lateral](./foto_carrinho_lateral.jpg)
+O primeiro carrinho da equipe foi descartado por ser pequeno demais: não cabiam as baterias nem a eletrônica. No carro novo, a carroceria foi cortada para retirar as baterias e peças originais e abrir espaço para a eletrônica.
 
-## Projeto do chassi (desenho técnico)
-Desenho completo: [desenho_tecnico_chassi.pdf](./desenho_tecnico_chassi.pdf) (folha 1: vista superior; folha 2: vista inferior). Cotas marcadas com ≈ são estimadas e devem ser validadas nos componentes físicos antes do corte/impressão.
+## Desenho técnico
+[desenho_tecnico_chassi.pdf](desenho_tecnico_chassi.pdf): desenho ABNT nº 01, escala 1:3, em mm, com 4 vistas e o chassi aberto, datado de 17/12/2026.
 
-| Item | Dimensões (mm) |
-|---|---|
-| Comprimento total | ≈ 213 |
-| Largura do chassi | ≈ 110 |
-| Rodas principais (2x) | Ø 56 x 26,6 |
-| Motor DC + caixa de redução (2x) | 64,2 x 22,5 x 18,8 (eixo Ø 5,4; furos 2x Ø 3) |
-| Roda boba (apoio frontal) | base 38 x 32; roda Ø 25–30; altura 30–34; furos Ø 4 |
-| ESP32 | 53 x 24 |
-| Ponte H L298N | 43 x 43 |
-| Suporte do celular | 163,7 x 76,1 x 7,6 (aparelho) |
-| Baterias (2 células 3,7 V) | dimensões não informadas |
+## Tabela de medidas
 
-Limite do regulamento: 300 x 200 mm. O projeto (213 x 110 mm) está dentro do limite.
+| Nº | Descrição | Valor (mm) |
+| --- | --- | --- |
+| 1 | Comprimento total do carrinho (vista superior) | 250 |
+| 2 | Largura total (vista frontal) | 110 |
+| 3 | Distância entre as rodas (vista frontal) | 34 |
+| 4 | Cota inclinada (vista frontal) | 80 |
+| 5 | Diâmetro do pneu (vista lateral) | Ø34 |
+| 6 | Traseira: eixo traseiro até o fim (botão) | 28 |
+| 7 | Comprimento do ESP (chassi aberto) | 51,5 |
+| 8 | Largura do ESP (chassi aberto) | 28 |
+| 9 | Comprimento da bateria (chassi aberto) | 65 |
+| 10 | Comprimento da ponte H (chassi aberto) | 43 |
 
-## Carrinho atual (dimensões)
-- Comprimento: [PREENCHER] mm
-- Largura: [PREENCHER] mm
+## Soluções de montagem
+- **Suporte do celular:** recorte na carroceria do tamanho do aparelho, onde o celular encaixa com firmeza e serve de câmera embarcada. Foram descartadas a fixação por placa com abraçadeiras e a fixação com abraçadeiras por dentro da carroceria.
+- **Botão liga/desliga:** botão grande na traseira, encaixado em um recorte da carroceria e fixado com cola quente.
+- **Iluminação:** 4 LEDs, sendo 2 faróis na frente e 2 luzes vermelhas atrás.
+- **Fiação:** fios da bateria encurtados, soldados e isolados.
 
-## Peças projetadas / modificadas
-- Fixações improvisadas (fita VHB e abraçadeiras) para ESP32, L298N e bateria.
-- Suporte do smartphone: pendente (ver PLANEJAMENTO.md).
-
-## Decisões relevantes
-- 09/10: orientador pediu ocultar fiação e componentes expostos; solução prevista: carcaça fechada.
-- 15/10: manter o chassi atual nesta etapa e pesquisar um modelo melhor.
+## Notas do desenho
+- Botão liga/desliga em destaque na traseira.
+- Vista com quadrado: suporte do celular.
+- Vista do meio: chassi aberto (ESP, bateria, ponte H).
