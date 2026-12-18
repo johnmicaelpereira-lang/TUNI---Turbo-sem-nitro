@@ -1,172 +1,189 @@
-// Carrinho TUNI - firmware do ESP32 (controle por MQTT, tração diferencial)
-// Credenciais do Wi-Fi ficam em secrets.h (ver secrets.h.example)
 #include <WiFi.h>
 #include <PubSubClient.h>
 #include <ArduinoJson.h>
-#include "secrets.h"
 
-// --- CONFIGURAÇÕES MQTT ---
-const char* mqtt_server = "broker.emqx.io";
-const char* topico_sub = "tuni/carrinho/comandos";
+const char* WIFI_SSID     = "projetoIntegrador";
+const char* WIFI_PASSWORD = "SENHA_DA_REDE";   // senha real não é publicada no GitHub
 
-// --- DEFINIÇÃO DOS PINOS DA PONTE H L298N ---
-// Motor Esquerdo
-const int ENA = 23; 
-const int IN1 = 21;
-const int IN2 = 22;
+const char* MQTT_BROKER = "192.168.0.101";
+const int   MQTT_PORT   = 1883;
+const char* MQTT_TOPIC  = "dados_volante";
 
-// Motor Direito
-const int ENB = 5;
-const int IN3 = 19;
-const int IN4 = 18;
+const int CAR_ID = 11;                // 0 = aceita qualquer car_id
+const bool INVERTER_TRACAO  = true;   // mude para false se frente/ré ficar ao contrário
+const bool INVERTER_DIRECAO = true;   // mude para false se esquerda/direita ficar ao contrário
 
-// --- AJUSTE DE POTÊNCIA (COMPENSAÇÃO DE ATRITO) ---
-const int PWM_MINIMO = 75;  // PWM mínimo para vencer a inércia dos motores
-const int PWM_MAXIMO = 255; // PWM máximo
+// ====== AJUSTES ======
+const float VOLANTE_VALOR_90   = 0.160f; // escala do sensor do volante em 90°
+const float ZONA_MORTA_ACEL    = 0.05f;
+const float ZONA_MORTA_VOLANTE = 0.35f;  // evita virar sozinho ao pisar no pedal
+const int   PWM_MINIMO         = 60;     // 0-255
+const float VELOCIDADE_MAX     = 1.0f;   // 0.0 a 1.0
+const unsigned long TIMEOUT_MS = 500;    // sem comando = para
 
-// --- VARIÁVEIS DE ESTADO ---
-float volante = 0.0f;     // -1.0 (esquerda) a 1.0 (direita)
-float acelerador = 0.0f;  // -1.0 (marcha-atrás) a 1.0 (frente)
-bool habilitado = true;
+// ====== PINOS (L298N) ======
+const int PIN_ENA = 5;   // tração (motor traseiro)
+const int PIN_IN1 = 19;
+const int PIN_IN2 = 18;
 
-WiFiClient espClient;
-PubSubClient client(espClient);
+const int PIN_ENB = 23;  // direção (motor dianteiro)
+const int PIN_IN3 = 21;
+const int PIN_IN4 = 22;
 
-// Converte a entrada decimal (-1.0 a 1.0) para PWM com compensação de zona morta
-int converterParaPWM(float entrada) {
-  if (fabs(entrada) < 0.02f) return 0; // Margem de folga do centro do volante
-  
-  int sentido = (entrada > 0.0f) ? 1 : -1;
-  float magnitude = constrain(fabs(entrada), 0.0f, 1.0f);
-  int pwmCalculado = PWM_MINIMO + (int)(magnitude * (PWM_MAXIMO - PWM_MINIMO));
-  
-  return pwmCalculado * sentido;
+// ====== PWM (core 2.x e 3.x) ======
+#ifndef ESP_ARDUINO_VERSION_MAJOR
+#define ESP_ARDUINO_VERSION_MAJOR 2
+#endif
+const int PWM_FREQ = 2000, PWM_RES = 8, PWM_CANAL = 0;
+
+void pwmInit() {
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  ledcAttach(PIN_ENA, PWM_FREQ, PWM_RES);
+#else
+  ledcSetup(PWM_CANAL, PWM_FREQ, PWM_RES);
+  ledcAttachPin(PIN_ENA, PWM_CANAL);
+#endif
 }
 
-// --- CONTROLE DE MOTORES POR TRAÇÃO DIFERENCIAL ---
-void atualizarMotores() {
-  if (!habilitado) {
-    analogWrite(ENA, 0);
-    analogWrite(ENB, 0);
-    digitalWrite(IN1, LOW); digitalWrite(IN2, LOW);
-    digitalWrite(IN3, LOW); digitalWrite(IN4, LOW);
+void pwmEscreve(int duty) {
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  ledcWrite(PIN_ENA, duty);
+#else
+  ledcWrite(PWM_CANAL, duty);
+#endif
+}
+
+// ====== ESTADO ======
+WiFiClient espClient;
+PubSubClient mqtt(espClient);
+
+float cmdVolante = 0, cmdAcelerador = 0;
+bool  cmdHabilitado = false;
+unsigned long ultimoComando = 0, ultimaTentativaMqtt = 0;
+
+// ====== MOTORES ======
+void pararTudo() {
+  pwmEscreve(0);
+  digitalWrite(PIN_IN1, LOW);
+  digitalWrite(PIN_IN2, LOW);
+  digitalWrite(PIN_ENB, LOW);
+  digitalWrite(PIN_IN3, LOW);
+  digitalWrite(PIN_IN4, LOW);
+}
+
+void aplicarTracao(float a) {
+  a = constrain(a, -VELOCIDADE_MAX, VELOCIDADE_MAX);
+  if (INVERTER_TRACAO) a = -a;
+  if (fabsf(a) < ZONA_MORTA_ACEL) {
+    pwmEscreve(0);
+    digitalWrite(PIN_IN1, LOW);
+    digitalWrite(PIN_IN2, LOW);
     return;
   }
-
-  // 1. Mistura de eixos para Tração Diferencial
-  float esqNorm = acelerador + volante;
-  float dirNorm = acelerador - volante;
-
-  // 2. Limita o intervalo de atuação (-1.0 a 1.0)
-  esqNorm = constrain(esqNorm, -1.0f, 1.0f);
-  dirNorm = constrain(dirNorm, -1.0f, 1.0f);
-
-  // 3. Converte para o valor de PWM do hardware
-  int pwmEsq = converterParaPWM(esqNorm);
-  int pwmDir = converterParaPWM(dirNorm);
-
-  // --- MOTOR ESQUERDO ---
-  if (pwmEsq > 0) {
-    digitalWrite(IN1, HIGH);
-    digitalWrite(IN2, LOW);
-  } else if (pwmEsq < 0) {
-    digitalWrite(IN1, LOW);
-    digitalWrite(IN2, HIGH);
-  } else {
-    digitalWrite(IN1, LOW);
-    digitalWrite(IN2, LOW);
-  }
-  analogWrite(ENA, abs(pwmEsq));
-
-  // --- MOTOR DIREITO ---
-  if (pwmDir > 0) {
-    digitalWrite(IN3, HIGH);
-    digitalWrite(IN4, LOW);
-  } else if (pwmDir < 0) {
-    digitalWrite(IN3, LOW);
-    digitalWrite(IN4, HIGH);
-  } else {
-    digitalWrite(IN3, LOW);
-    digitalWrite(IN4, LOW);
-  }
-  analogWrite(ENB, abs(pwmDir));
+  digitalWrite(PIN_IN1, a > 0 ? HIGH : LOW);
+  digitalWrite(PIN_IN2, a < 0 ? HIGH : LOW);
+  int duty = PWM_MINIMO + (int)(fabsf(a) * (255 - PWM_MINIMO));
+  pwmEscreve(constrain(duty, 0, 255));
 }
 
-// --- CALLBACK MQTT OTIMIZADO (LEITURA DIRETA E INSTANTÂNEA) ---
-void callback(char* topic, byte* payload, unsigned int length) {
+void aplicarDirecao(float v) {
+  if (INVERTER_DIRECAO) v = -v;
+  if (v > ZONA_MORTA_VOLANTE) {
+    digitalWrite(PIN_IN3, HIGH);
+    digitalWrite(PIN_IN4, LOW);
+    digitalWrite(PIN_ENB, HIGH);
+  } else if (v < -ZONA_MORTA_VOLANTE) {
+    digitalWrite(PIN_IN3, LOW);
+    digitalWrite(PIN_IN4, HIGH);
+    digitalWrite(PIN_ENB, HIGH);
+  } else {
+    digitalWrite(PIN_ENB, LOW);
+    digitalWrite(PIN_IN3, LOW);
+    digitalWrite(PIN_IN4, LOW);
+  }
+}
+
+// ====== MQTT ======
+void aoReceberMensagem(char* topico, byte* payload, unsigned int tamanho) {
   JsonDocument doc;
-  
-  // Deserialização direta a partir do buffer (sem conversão para String para economizar tempo de CPU)
-  DeserializationError error = deserializeJson(doc, payload, length);
+  if (deserializeJson(doc, payload, tamanho)) return;
 
-  if (!error) {
-    if (doc.containsKey("volante"))    volante = doc["volante"].as<float>();
-    if (doc.containsKey("acelerador")) acelerador = doc["acelerador"].as<float>();
-    if (doc.containsKey("habilitado")) habilitado = doc["habilitado"].as<bool>();
+  if (CAR_ID != 0 && !doc["car_id"].isNull() && doc["car_id"].as<int>() != CAR_ID) return;
 
-    atualizarMotores();
-  }
+  float volanteBruto = (float)(doc["volante"] | 0.0f);
+  cmdVolante    = constrain(volanteBruto / VOLANTE_VALOR_90, -1.0f, 1.0f);
+  cmdAcelerador = constrain((float)(doc["acelerador"] | 0.0f), -1.0f, 1.0f);
+
+  JsonVariant h = doc["habilitado"];
+  if (h.isNull()) cmdHabilitado = true;
+  else cmdHabilitado = h.is<bool>() ? h.as<bool>() : (h.as<int>() != 0);
+
+  ultimoComando = millis();
 }
 
-// --- RECONEXÃO AUTOMÁTICA AO BROKER MQTT ---
-void reconectar() {
-  while (!client.connected()) {
-    Serial.print("[MQTT] Conectando ao broker...");
-    
-    String clientId = "ESP32_Carrinho_" + String(random(0xffff), HEX);
-    
-    if (client.connect(clientId.c_str())) {
-      Serial.println(" CONECTADO!");
-      client.subscribe(topico_sub);
-      Serial.print("Subscrito no topico: ");
-      Serial.println(topico_sub);
-    } else {
-      Serial.print(" Falhou (rc=");
-      Serial.print(client.state());
-      Serial.println("). Nova tentativa em 2s...");
-      delay(2000);
-    }
-  }
-}
-
-void setup() {
-  Serial.begin(115200);
-  delay(500);
-
-  Serial.println("\n===========================================");
-  Serial.println("CARRINHO TUNI - OTIMIZADO PARA BAIXA LATENCIA");
-  Serial.println("===========================================");
-
-  // Configuração dos pinos digitais da Ponte H
-  pinMode(IN1, OUTPUT); pinMode(IN2, OUTPUT); pinMode(ENA, OUTPUT);
-  pinMode(IN3, OUTPUT); pinMode(IN4, OUTPUT); pinMode(ENB, OUTPUT);
-
-  analogWrite(ENA, 0);
-  analogWrite(ENB, 0);
-
-  // Conexão Wi-Fi
-  Serial.print("Conectando ao Wi-Fi: ");
-  Serial.println(ssid);
-  WiFi.begin(ssid, password);
-  
-  while (WiFi.status() != WL_CONNECTED) {
-    delay(200);
+void conectarWifi() {
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  Serial.print("Conectando ao Wi-Fi");
+  unsigned long inicio = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - inicio < 20000) {
+    delay(300);
     Serial.print(".");
   }
-  Serial.println("\nWi-Fi Conectado! IP: " + WiFi.localIP().toString());
+  Serial.println();
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.print("Wi-Fi OK, IP: ");
+    Serial.println(WiFi.localIP());
+    WiFi.setSleep(false);        // desativa economia de energia do Wi-Fi (zera lag)
+    espClient.setNoDelay(true);  // leitura imediata dos pacotes TCP/MQTT
+  }
+}
 
-  // --- OTIMIZAÇÕES CHAVE PARA RESPOSTA RÁPIDA ---
-  WiFi.setSleep(false);        // Desativa economia de energia do rádio Wi-Fi
-  espClient.setNoDelay(true);  // Força o envio/recepção imediata do TCP sem buffer
+void garantirMqtt() {
+  if (mqtt.connected()) return;
+  if (WiFi.status() != WL_CONNECTED) return;
+  if (millis() - ultimaTentativaMqtt < 3000) return;
+  ultimaTentativaMqtt = millis();
 
-  // Configuração do Servidor MQTT
-  client.setServer(mqtt_server, 1883);
-  client.setCallback(callback);
+  String id = "tuni-carro-" + String((uint32_t)esp_random(), HEX);
+  Serial.print("Conectando ao MQTT... ");
+  if (mqtt.connect(id.c_str())) {
+    mqtt.subscribe(MQTT_TOPIC);
+    Serial.println("OK");
+  } else {
+    Serial.print("falhou, rc=");
+    Serial.println(mqtt.state());
+  }
+}
+
+// ====== SETUP / LOOP ======
+void setup() {
+  Serial.begin(115200);
+  pinMode(PIN_IN1, OUTPUT);
+  pinMode(PIN_IN2, OUTPUT);
+  pinMode(PIN_ENB, OUTPUT);
+  pinMode(PIN_IN3, OUTPUT);
+  pinMode(PIN_IN4, OUTPUT);
+  pwmInit();
+  pararTudo();
+
+  conectarWifi();
+  mqtt.setServer(MQTT_BROKER, MQTT_PORT);
+  mqtt.setCallback(aoReceberMensagem);
+  mqtt.setSocketTimeout(3);
 }
 
 void loop() {
-  if (!client.connected()) {
-    reconectar();
+  garantirMqtt();
+  mqtt.loop();
+
+  bool recente = (millis() - ultimoComando) < TIMEOUT_MS;
+  if (cmdHabilitado && recente) {
+    aplicarTracao(cmdAcelerador);
+    aplicarDirecao(cmdVolante);
+  } else {
+    pararTudo();
   }
-  client.loop();
+  delay(1);
 }
